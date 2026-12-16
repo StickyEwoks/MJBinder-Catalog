@@ -1,0 +1,43 @@
+name: Update clothing catalog
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: clothing-catalog
+  cancel-in-progress: false
+
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests
+      - name: Read last published manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          if [[ -n "$tag" ]]; then
+            gh release download "$tag" --pattern manifest.json --output previous.json
+          fi
+      - run: python scripts/update_catalog.py
+      - name: Publish only a complete changed catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f dist/manifest.json ]]; then
+            tag=$(jq -er .tag dist/manifest.json)
+            gh release create "$tag" dist/catalog.txt dist/manifest.json --draft --target "$GITHUB_SHA" --title "$tag" --notes "MJBinder clothing catalog"
+            gh release edit "$tag" --draft=false --latest
+          fi
