@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:
+    inputs:
+      full:
+        description: Force full sync
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -31,7 +36,19 @@ jobs:
           if [[ -n "$tag" ]]; then
             gh release download "$tag" --pattern manifest.json --output previous.json
           fi
-      - run: python scripts/update_catalog.py
+      - uses: actions/cache/restore@v4
+        with:
+          path: probe.json
+          key: probe-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: probe-v1-
+      - name: Check first pages and sync if needed
+        id: sync
+        run: |
+          before=$(sha256sum probe.json 2>/dev/null || true)
+          python scripts/update_catalog.py ${{ inputs.full && '--full' || '' }}
+          if [[ "$before" != "$(sha256sum probe.json)" ]]; then
+            echo 'save=true' >> "$GITHUB_OUTPUT"
+          fi
       - name: Publish only a complete changed catalog
         env:
           GH_TOKEN: ${{ github.token }}
@@ -41,3 +58,8 @@ jobs:
             gh release create "$tag" dist/catalog.txt dist/manifest.json --draft --target "$GITHUB_SHA" --title "$tag" --notes "MJBinder clothing catalog"
             gh release edit "$tag" --draft=false --latest
           fi
+      - uses: actions/cache/save@v4
+        if: steps.sync.outputs.save == 'true'
+        with:
+          path: probe.json
+          key: probe-v1-${{ github.run_id }}-${{ github.run_attempt }}

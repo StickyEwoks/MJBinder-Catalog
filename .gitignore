@@ -2,3 +2,4 @@ __pycache__/
 *.pyc
 /dist/
 /previous.json
+/probe.json

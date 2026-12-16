@@ -18,6 +18,44 @@ def sample(gender, page):
 
 
 class CatalogTests(unittest.TestCase):
+    def test_quick_daily_and_changed(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            read = MagicMock(side_effect=sample)
+            catalog.check(root, read)
+            self.assertEqual(read.call_count, 4)
+            (root / "dist/manifest.json").rename(root / "previous.json")
+            read.reset_mock()
+            catalog.check(root, read)
+            self.assertEqual(read.call_count, 2)
+            self.assertFalse((root / "dist/manifest.json").exists())
+            state = root / "probe.json"
+            saved = json.loads(state.read_bytes())
+            saved["day"] = "2000-01-01"
+            state.write_text(json.dumps(saved))
+            read.reset_mock()
+            catalog.check(root, read)
+            self.assertEqual(read.call_count, 4)
+            self.assertFalse((root / "dist/manifest.json").exists())
+            read.reset_mock()
+            catalog.check(root, read, force=True)
+            self.assertEqual(read.call_count, 4)
+
+            def changed(gender, page):
+                data = sample(gender, page)
+                if gender == "female" and page == 1:
+                    data["results"][0]["textures"][0]["isStateAllowed"] = False
+                return data
+
+            read = MagicMock(side_effect=changed)
+            catalog.check(root, read)
+            self.assertEqual(read.call_count, 4)
+            self.assertTrue((root / "dist/manifest.json").exists())
+            # A failed publication must not suppress the next scan.
+            read.reset_mock()
+            catalog.check(root, read)
+            self.assertEqual(read.call_count, 4)
+
     def test_stream(self):
         table = [{"_1": 2}, catalog.ROUTE, {"_3": 4}, "data", {"_5": 6}, "results", [7], {"_8": 9}, "id", 42]
         self.assertEqual(catalog.decode(json.dumps(table).encode() + b"\nextra"), {"results": [{"id": 42}]})

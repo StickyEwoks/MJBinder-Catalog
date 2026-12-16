@@ -1,4 +1,5 @@
 """Build MJBinder's UTF-8 catalog locally. Publication belongs to the workflow."""
+import argparse
 import hashlib
 import json
 import re
@@ -107,6 +108,36 @@ def rows(read=fetch):
             page += 1
 
 
+def check(directory, read=fetch, *, force=False):
+    first = {gender: read(gender, 1) for gender in ("male", "female")}
+    # Ignore unrelated price and marketplace data, but include totals and edit dates.
+    snapshot = []
+    for data in first.values():
+        snapshot.append((data["total"], data["limit"], data["skip"]))
+        for item in data["results"]:
+            snapshot.append([item.get(k) for k in ("gender", "type", "drawable", "isFresh", "updatedAt")])
+            snapshot.append([[t.get(k) for k in ("textureIndex", "name", "imageUrl", "isStateAllowed")]
+                             for t in item["textures"]])
+    fingerprint = hashlib.sha256(json.dumps(snapshot).encode()).hexdigest()
+    today = datetime.now(timezone.utc).date().isoformat()
+    previous = directory / "previous.json"
+    state = directory / "probe.json"
+    if not force and previous.exists() and state.exists():
+        try:
+            saved = json.loads(state.read_bytes())
+        except ValueError:
+            saved = None
+        published = json.loads(previous.read_bytes())["body_sha256"]
+        if saved == {"day": today, "first": fingerprint, "body": published}:
+            print("Quick check: both first pages unchanged, skipping full sync")
+            return
+
+    print("Full sync: reusing both first pages")
+    digest = build(directory, lambda gender, page: first[gender] if page == 1 else read(gender, page))
+    state.write_text(json.dumps({"day": today, "first": fingerprint, "body": digest}), encoding="utf-8")
+    return digest
+
+
 def build(directory, read=fetch):
     lines = list(rows(read))
     body = "\n".join(lines).encode()
@@ -118,7 +149,7 @@ def build(directory, read=fetch):
         old = json.loads(previous.read_bytes())
         if old["body_sha256"] == digest:
             print("Catalog unchanged")
-            return
+            return digest
         if len(lines) * 10 < old["items"] * 9:
             raise ValueError("Item count dropped by more than 10%, inspect the source")
         if "textures" in old and textures * 10 < old["textures"] * 9:
@@ -132,7 +163,10 @@ def build(directory, read=fetch):
     (out / "catalog.txt").write_bytes(raw)
     (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     print(f"Built {len(lines)} items")
+    return digest
 
 
 if __name__ == "__main__":
-    build(Path.cwd())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--full", action="store_true", help="Force a full scan")
+    check(Path.cwd(), force=parser.parse_args().full)
