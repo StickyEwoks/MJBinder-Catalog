@@ -110,6 +110,8 @@ def rows(read=fetch):
 def build(directory, read=fetch):
     lines = list(rows(read))
     body = "\n".join(lines).encode()
+    # Each row starts with one texture, then one separator per extra texture.
+    textures = len(lines) + body.count(b"\x1e")
     digest = hashlib.sha256(body).hexdigest()
     previous = directory / "previous.json"
     if previous.exists():
@@ -117,11 +119,13 @@ def build(directory, read=fetch):
         if old["body_sha256"] == digest:
             print("Catalog unchanged")
             return
-        if len(lines) < old["items"] * 0.9:
+        if len(lines) * 10 < old["items"] * 9:
             raise ValueError("Item count dropped by more than 10%, inspect the source")
+        if "textures" in old and textures * 10 < old["textures"] * 9:
+            raise ValueError("Texture count dropped by more than 10%, inspect the source")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     raw = stamp.encode() + b"\n" + body
-    manifest = {"schema": 1, "tag": "catalog-" + stamp, "items": len(lines),
+    manifest = {"schema": 1, "tag": "catalog-" + stamp, "items": len(lines), "textures": textures,
                 "body_sha256": digest, "sha256": hashlib.sha256(raw).hexdigest()}
     out = directory / "dist"
     out.mkdir(exist_ok=True)

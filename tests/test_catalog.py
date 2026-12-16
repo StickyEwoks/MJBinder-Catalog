@@ -3,7 +3,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 from scripts import update_catalog as catalog
@@ -30,6 +30,7 @@ class CatalogTests(unittest.TestCase):
             meta = json.loads((root / "dist/manifest.json").read_bytes())
             self.assertEqual(meta["sha256"], hashlib.sha256(raw).hexdigest())
             self.assertEqual(meta["items"], 4)
+            self.assertEqual(meta["textures"], 8)
             self.assertIn("Ёлка синяя\x1fimg0.webp\x1f1\x1f0\x1e".encode(), raw)
             (root / "dist/manifest.json").rename(root / "previous.json")
             catalog.build(root, sample)
@@ -37,6 +38,40 @@ class CatalogTests(unittest.TestCase):
             (root / "previous.json").write_text('{"items":10,"body_sha256":"old"}')
             with self.assertRaises(ValueError):
                 catalog.build(root, sample)
+
+    def test_count_limits(self):
+        for field in ("items", "textures"):
+            for count in (91, 90, 89):
+                with self.subTest(field=field, count=count), TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    old = {"body_sha256": "old", "items": 100 if field == "items" else 50,
+                           "textures": 200 if field == "items" else 100}
+                    (root / "previous.json").write_text(json.dumps(old))
+
+                    def read(gender, page):
+                        total = count if field == "items" else 50
+                        size = total // 2 if gender == "male" else total - total // 2
+                        data = sample(gender, page)
+                        data["total"] = size
+                        if field == "textures" and gender == "male" and page <= 100 - count:
+                            data["results"][0]["textures"].pop()
+                        return data
+
+                    if count == 89:
+                        reason = "Item count" if field == "items" else "Texture count"
+                        with self.assertRaisesRegex(ValueError, reason):
+                            catalog.build(root, read)
+                        self.assertFalse((root / "dist").exists())
+                    else:
+                        catalog.build(root, read)
+                        self.assertEqual(json.loads((root / "dist/manifest.json").read_bytes())[field], count)
+
+    def test_legacy_manifest(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "previous.json").write_text('{"items":4,"body_sha256":"old"}')
+            catalog.build(root, sample)
+            self.assertEqual(json.loads((root / "dist/manifest.json").read_bytes())["textures"], 8)
 
     def test_reject_bad_data(self):
         for change in (lambda d: d.update(skip=9), lambda d: d.update(results=[]),
@@ -49,6 +84,27 @@ class CatalogTests(unittest.TestCase):
                 return data
             with self.assertRaises(ValueError):
                 list(catalog.rows(broken))
+
+    @patch.object(catalog, "urlopen")
+    @patch.object(catalog.time, "sleep")
+    def test_retry_after_server_error(self, sleep, request):
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(
+            [{"_1": 2}, catalog.ROUTE, {"_3": 4}, "data", {"_5": 6}, "total", 42]
+        ).encode()
+        request.side_effect = [HTTPError("test", 500, "Server error", {}, None), response]
+        self.assertEqual(catalog.fetch("male", 1), {"total": 42})
+        self.assertEqual(request.call_count, 2)
+        sleep.assert_called_once()
+
+    @patch.object(catalog, "urlopen")
+    @patch.object(catalog.time, "sleep")
+    def test_timeout_limit(self, sleep, request):
+        request.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            catalog.fetch("male", 1)
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
 
     @patch.object(catalog, "urlopen")
     def test_rate_limit_stops(self, request):
